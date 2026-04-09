@@ -2,7 +2,7 @@ import type { CatalogTest } from '@/models/CatalogTest';
 import { AceCommandBuilder } from '@/services/AceCommandBuilder';
 
 describe('AceCommandBuilder', () => {
-  it('builds one command per suite with unique files and selected tests', () => {
+  it('builds a single command with all selected tests', () => {
     const selectedTests: CatalogTest[] = [
       {
         id: '1',
@@ -36,31 +36,23 @@ describe('AceCommandBuilder', () => {
 
     expect(commands).toEqual([
       {
-        suite: 'functional',
+        suite: 'all',
         executable: 'node',
         args: [
           'ace',
           'test',
-          'functional',
-          '--files=tests/functional/auth/auth-controller.spec.ts',
           '--tests=should authenticate',
           '--tests=should reject invalid credentials',
-        ],
-        displayCommand:
-          'node ace test functional --files="tests/functional/auth/auth-controller.spec.ts" --tests="should authenticate" --tests="should reject invalid credentials"',
-      },
-      {
-        suite: 'unit',
-        executable: 'node',
-        args: [
-          'ace',
-          'test',
-          'unit',
-          '--files=tests/unit/helpers/string.test.ts',
           '--tests=should trim strings',
         ],
         displayCommand:
-          'node ace test unit --files="tests/unit/helpers/string.test.ts" --tests="should trim strings"',
+          'node ace test --tests="should authenticate" --tests="should reject invalid credentials" --tests="should trim strings"',
+        multilineDisplayCommand: [
+          'node ace test',
+          '  --tests="should authenticate"',
+          '  --tests="should reject invalid credentials"',
+          '  --tests="should trim strings"',
+        ].join(' \\\n'),
       },
     ]);
   });

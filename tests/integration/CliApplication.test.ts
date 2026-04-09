@@ -1,5 +1,7 @@
+import type { ClipboardWriter } from '@/contracts/ClipboardWriter';
 import type { CommandRunner } from '@/contracts/CommandRunner';
 import type { OutputWriter } from '@/contracts/OutputWriter';
+import type { RecentCommandHistoryRepository } from '@/contracts/RecentCommandHistoryRepository';
 import type { TestSelectionPrompt } from '@/contracts/TestSelectionPrompt';
 import type { GeneratedCommand } from '@/models/GeneratedCommand';
 import type { ParsedTestFile } from '@/models/ParsedTestFile';
@@ -24,20 +26,15 @@ class FakeParser {
 
 class FakePrompt implements TestSelectionPrompt {
   public constructor(
-    private readonly selectedFilePaths: string[],
     private readonly selectedTestIds: string[],
     private readonly errorToThrow: Error | null = null
   ) {}
 
-  public async selectFilePaths(): Promise<string[]> {
+  public async selectTestIds(): Promise<string[]> {
     if (this.errorToThrow) {
       throw this.errorToThrow;
     }
 
-    return this.selectedFilePaths;
-  }
-
-  public async selectTestIds(): Promise<string[]> {
     return this.selectedTestIds;
   }
 }
@@ -66,15 +63,42 @@ class MemoryOutputWriter implements OutputWriter {
   }
 }
 
+class FakeClipboardWriter implements ClipboardWriter {
+  public copiedText: string | null = null;
+
+  public async write(text: string): Promise<void> {
+    this.copiedText = text;
+  }
+}
+
+class FakeHistoryRepository implements RecentCommandHistoryRepository {
+  public savedCommands: GeneratedCommand[][] = [];
+
+  public constructor(private readonly storedCommands: GeneratedCommand[][] = []) {}
+
+  public async getLast(): Promise<GeneratedCommand[] | null> {
+    return this.storedCommands[0] ?? null;
+  }
+
+  public async list(): Promise<GeneratedCommand[][]> {
+    return this.storedCommands;
+  }
+
+  public async save(_projectRoot: string, commands: GeneratedCommand[]): Promise<void> {
+    this.savedCommands.push(commands);
+  }
+}
+
 describe('CliApplication', () => {
   it('returns without running commands when no test files are found', async () => {
     const outputWriter = new MemoryOutputWriter();
     const application = new CliApplication({
       scanner: new FakeScanner([]),
       parser: new FakeParser({}),
-      prompt: new FakePrompt([], []),
+      prompt: new FakePrompt([]),
       runner: new FakeRunner(),
       outputWriter,
+      historyRepository: new FakeHistoryRepository(),
     });
 
     const exitCode = await application.run('/project');
@@ -108,33 +132,31 @@ describe('CliApplication', () => {
       },
     };
     const outputWriter = new MemoryOutputWriter();
-    const runner = new FakeRunner(['unit']);
+    const runner = new FakeRunner(['all']);
+    const historyRepository = new FakeHistoryRepository();
     const application = new CliApplication({
       scanner: new FakeScanner(files),
       parser: new FakeParser(parsedFiles),
-      prompt: new FakePrompt(
-        files.map((file) => file.filePath),
-        [
-          'tests/functional/auth/auth-controller.spec.ts::Auth controller::should authenticate',
-          'tests/unit/helpers/string.test.ts::::should trim strings',
-        ]
-      ),
+      prompt: new FakePrompt([
+        'tests/functional/auth/auth-controller.spec.ts::Auth controller::should authenticate',
+        'tests/unit/helpers/string.test.ts::::should trim strings',
+      ]),
       runner,
       outputWriter,
+      historyRepository,
     });
 
     const exitCode = await application.run('/project');
 
     expect(exitCode).toBe(1);
-    expect(runner.executedSuites).toEqual(['functional', 'unit']);
+    expect(runner.executedSuites).toEqual(['all']);
+    expect(historyRepository.savedCommands).toHaveLength(1);
     expect(outputWriter.lines).toEqual(
       expect.arrayContaining([
         'Comandos gerados:',
-        'node ace test functional --files="tests/functional/auth/auth-controller.spec.ts" --tests="should authenticate"',
-        'node ace test unit --files="tests/unit/helpers/string.test.ts" --tests="should trim strings"',
+        'node ace test --tests="should authenticate" --tests="should trim strings"',
         'Resumo da execução:',
-        'Suíte functional: sucesso',
-        'Suíte unit: falha (exit code 1)',
+        'Seleção: falha (exit code 1)',
       ])
     );
   });
@@ -160,14 +182,161 @@ describe('CliApplication', () => {
     const application = new CliApplication({
       scanner: new FakeScanner(files),
       parser: new FakeParser(parsedFiles),
-      prompt: new FakePrompt([], [], new Error('cancelled')),
+      prompt: new FakePrompt([], new Error('cancelled')),
       runner: new FakeRunner(),
       outputWriter,
+      historyRepository: new FakeHistoryRepository(),
     });
 
     const exitCode = await application.run('/project');
 
     expect(exitCode).toBe(0);
     expect(outputWriter.lines).toContain('Seleção cancelada.');
+  });
+
+  it('prints commands without executing them when text output mode is enabled', async () => {
+    const files: TestFile[] = [
+      { filePath: 'tests/functional/auth/auth-controller.spec.ts', suite: 'functional' },
+    ];
+    const parsedFiles: Record<string, ParsedTestFile> = {
+      'tests/functional/auth/auth-controller.spec.ts': {
+        filePath: 'tests/functional/auth/auth-controller.spec.ts',
+        suite: 'functional',
+        groups: [
+          {
+            name: 'Auth controller',
+            tests: [{ name: 'should authenticate' }],
+          },
+        ],
+        ungroupedTests: [],
+      },
+    };
+    const outputWriter = new MemoryOutputWriter();
+    const runner = new FakeRunner();
+    const application = new CliApplication({
+      scanner: new FakeScanner(files),
+      parser: new FakeParser(parsedFiles),
+      prompt: new FakePrompt(['tests/functional/auth/auth-controller.spec.ts::Auth controller::should authenticate']),
+      runner,
+      outputWriter,
+      textOutputOnly: true,
+      historyRepository: new FakeHistoryRepository(),
+    });
+
+    const exitCode = await application.run('/project');
+
+    expect(exitCode).toBe(0);
+    expect(runner.executedSuites).toEqual([]);
+    expect(outputWriter.lines).toEqual([
+      [
+        'node ace test',
+        '  --tests="should authenticate"',
+      ].join(' \\\n'),
+    ]);
+  });
+
+  it('copies commands to the clipboard without executing them when copy mode is enabled', async () => {
+    const files: TestFile[] = [
+      { filePath: 'tests/functional/auth/auth-controller.spec.ts', suite: 'functional' },
+    ];
+    const parsedFiles: Record<string, ParsedTestFile> = {
+      'tests/functional/auth/auth-controller.spec.ts': {
+        filePath: 'tests/functional/auth/auth-controller.spec.ts',
+        suite: 'functional',
+        groups: [
+          {
+            name: 'Auth controller',
+            tests: [{ name: 'should authenticate' }],
+          },
+        ],
+        ungroupedTests: [],
+      },
+    };
+    const outputWriter = new MemoryOutputWriter();
+    const runner = new FakeRunner();
+    const clipboardWriter = new FakeClipboardWriter();
+    const application = new CliApplication({
+      scanner: new FakeScanner(files),
+      parser: new FakeParser(parsedFiles),
+      prompt: new FakePrompt(['tests/functional/auth/auth-controller.spec.ts::Auth controller::should authenticate']),
+      runner,
+      outputWriter,
+      clipboardWriter,
+      copyToClipboard: true,
+      historyRepository: new FakeHistoryRepository(),
+    });
+
+    const exitCode = await application.run('/project');
+
+    expect(exitCode).toBe(0);
+    expect(runner.executedSuites).toEqual([]);
+    expect(outputWriter.lines).toEqual(['Comandos copiados para o clipboard.']);
+    expect(clipboardWriter.copiedText).toBe(
+      [
+        'node ace test',
+        '  --tests="should authenticate"',
+      ].join(' \\\n')
+    );
+  });
+
+  it('executes the last stored command when loadLast mode is enabled', async () => {
+    const storedCommands: GeneratedCommand[] = [
+      {
+        suite: 'all',
+        executable: 'node',
+        args: ['ace', 'test', '--tests=should authenticate'],
+        displayCommand: 'node ace test --tests="should authenticate"',
+        multilineDisplayCommand: ['node ace test', '  --tests="should authenticate"'].join(' \\\n'),
+      },
+    ];
+    const outputWriter = new MemoryOutputWriter();
+    const runner = new FakeRunner();
+    const application = new CliApplication({
+      scanner: new FakeScanner([]),
+      parser: new FakeParser({}),
+      prompt: new FakePrompt([]),
+      runner,
+      outputWriter,
+      historyRepository: new FakeHistoryRepository([storedCommands]),
+      loadLast: true,
+    });
+
+    const exitCode = await application.run('/project');
+
+    expect(exitCode).toBe(0);
+    expect(runner.executedSuites).toEqual(['all']);
+  });
+
+  it('uses only recent history tests when history mode is enabled', async () => {
+    const outputWriter = new MemoryOutputWriter();
+    const runner = new FakeRunner();
+    const prompt = new FakePrompt(['history::should trim strings']);
+    const application = new CliApplication({
+      scanner: new FakeScanner([]),
+      parser: new FakeParser({}),
+      prompt,
+      runner,
+      outputWriter,
+      historyRepository: new FakeHistoryRepository([
+        [
+          {
+            suite: 'all',
+            executable: 'node',
+            args: ['ace', 'test', '--tests=should authenticate', '--tests=should trim strings'],
+            displayCommand: '',
+            multilineDisplayCommand: '',
+          },
+        ],
+      ]),
+      historyOnly: true,
+    });
+
+    const exitCode = await application.run('/project');
+
+    expect(exitCode).toBe(0);
+    expect(runner.executedSuites).toEqual(['all']);
+    expect(outputWriter.lines).toEqual(
+      expect.arrayContaining(['node ace test --tests="should trim strings"'])
+    );
   });
 });

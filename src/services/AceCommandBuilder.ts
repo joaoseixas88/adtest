@@ -3,37 +3,24 @@ import type { GeneratedCommand } from '@/models/GeneratedCommand';
 
 export class AceCommandBuilder {
   public build(selectedTests: CatalogTest[]): GeneratedCommand[] {
-    const testsBySuite = this.groupTestsBySuite(selectedTests);
+    if (selectedTests.length === 0) {
+      return [];
+    }
 
-    return [...testsBySuite.entries()]
-      .sort(([leftSuite], [rightSuite]) => leftSuite.localeCompare(rightSuite))
-      .map(([suite, tests]) => this.buildCommandForSuite(suite, tests));
+    return [this.buildCommand(selectedTests)];
   }
 
-  private buildCommandForSuite(suite: string, selectedTests: CatalogTest[]): GeneratedCommand {
-    const fileArguments = [...new Set(selectedTests.map((testCase) => testCase.filePath))]
-      .sort((left, right) => left.localeCompare(right))
-      .map((filePath) => `--files=${filePath}`);
+  private buildCommand(selectedTests: CatalogTest[]): GeneratedCommand {
     const testArguments = selectedTests.map((testCase) => `--tests=${testCase.testName}`);
-    const args = ['ace', 'test', suite, ...fileArguments, ...testArguments];
+    const args = ['ace', 'test', ...testArguments];
 
     return {
-      suite,
+      suite: 'all',
       executable: 'node',
       args,
       displayCommand: this.buildDisplayCommand('node', args),
+      multilineDisplayCommand: this.buildMultilineDisplayCommand('node', args),
     };
-  }
-
-  private groupTestsBySuite(selectedTests: CatalogTest[]): Map<string, CatalogTest[]> {
-    return selectedTests.reduce((testsBySuite, testCase) => {
-      const suiteTests = testsBySuite.get(testCase.suite) ?? [];
-
-      suiteTests.push(testCase);
-      testsBySuite.set(testCase.suite, suiteTests);
-
-      return testsBySuite;
-    }, new Map<string, CatalogTest[]>());
   }
 
   private buildDisplayCommand(executable: string, args: string[]): string {
@@ -48,6 +35,30 @@ export class AceCommandBuilder {
     });
 
     return [executable, ...formattedArgs].join(' ');
+  }
+
+  private buildMultilineDisplayCommand(executable: string, args: string[]): string {
+    const [aceCommand, subcommand, ...optionArgs] = args;
+    const commandHead = [executable, aceCommand, subcommand].join(' ');
+    const lineContinuation = ' \\\n';
+
+    if (optionArgs.length === 0) {
+      return commandHead;
+    }
+
+    const formattedOptionArgs = optionArgs.map((arg) => `  ${this.formatArgument(arg)}`);
+
+    return [commandHead, ...formattedOptionArgs].join(lineContinuation);
+  }
+
+  private formatArgument(arg: string): string {
+    const [flag, value] = arg.split('=');
+
+    if (!value) {
+      return arg;
+    }
+
+    return `${flag}="${this.escapeDoubleQuotes(value)}"`;
   }
 
   private escapeDoubleQuotes(value: string): string {

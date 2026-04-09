@@ -3,4 +3,5 @@ export interface GeneratedCommand {
   executable: string;
   args: string[];
   displayCommand: string;
+  multilineDisplayCommand: string;
 }
